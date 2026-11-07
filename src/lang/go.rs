@@ -6,15 +6,74 @@ use tree_sitter::{Node, Parser, Tree};
 use super::Import;
 use super::registry::Inherited;
 
-/// The syntax tree of Go source. Any text has one: a syntax error is a node of it.
+/// The syntax tree of the head of Go source: of its text up to `head_end`, all
+/// that `head` reads. A file is parsed for its head alone, so its size, generated
+/// code above all, costs nothing past its imports. Any text has a tree: a syntax
+/// error is a node of it.
 fn tree(text: &str) -> Tree {
     let mut parser = Parser::new();
     parser
         .set_language(&tree_sitter_go::LANGUAGE.into())
         .expect("the Go grammar matches the tree-sitter it is built with");
     parser
-        .parse(text, None)
+        .parse(&text[..head_end(text)], None)
         .expect("a parse with no timeout and no cancellation ends with a tree")
+}
+
+/// Where the head of Go source ends, at the latest: at the first `func`, `type`,
+/// `var` or `const` outside any comment, string, rune or parentheses, the start
+/// of the first declaration past the imports. Ending later costs time and no
+/// import, as `head` stops at that declaration anyway, so text this cannot read
+/// with certainty (an unclosed comment, string or rune, a `)` that closes
+/// nothing) and text with no such word end at the end of the text.
+fn head_end(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let word = |b: u8| b == b'_' || b.is_ascii_alphanumeric() || !b.is_ascii();
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = &text[i..];
+        let skipped = match bytes[i] {
+            b'/' if rest.starts_with("//") => rest.find('\n'),
+            b'/' if rest.starts_with("/*") => rest[2..].find("*/").map(|n| n + 4),
+            b'`' => rest[1..].find('`').map(|n| n + 2),
+            quote @ (b'"' | b'\'') => {
+                let mut j = 1;
+                loop {
+                    match rest.as_bytes().get(j) {
+                        None | Some(b'\n') => break None,
+                        Some(b'\\') if rest.as_bytes().get(j + 1).is_some_and(|&b| b != b'\n') => {
+                            j += 2;
+                        }
+                        Some(b'\\') => break None,
+                        Some(&b) if b == quote => break Some(j + 1),
+                        Some(_) => j += 1,
+                    }
+                }
+            }
+            b'(' => {
+                depth += 1;
+                Some(1)
+            }
+            b')' => depth.checked_sub(1).map(|outer| {
+                depth = outer;
+                1
+            }),
+            b if word(b) => {
+                let len = rest.bytes().position(|b| !word(b)).unwrap_or(rest.len());
+                if depth == 0 && matches!(&rest[..len], "func" | "type" | "var" | "const") {
+                    return i;
+                }
+                Some(len)
+            }
+            _ => Some(1),
+        };
+        match skipped {
+            Some(n) => i += n,
+            None => return text.len(),
+        }
+    }
+    text.len()
 }
 
 /// The declarations at the head of a file, in order: its package clause, then its
@@ -151,6 +210,62 @@ mod tests {
         let text = "package a\n\nimport \"fmt\"\n\nvar s = `\nimport \"no\"\n`\n\nfunc f() {}\n";
         assert_eq!(written(text), [(3, "fmt".to_string())]);
         assert!(written("package a\n\nfunc f() {}\n").is_empty());
+    }
+
+    #[test]
+    fn a_keyword_in_a_comment_or_a_path_ends_no_head() {
+        let text = "/* func type */\npackage a\n\n// var const\nimport \"fmt\"\n/* func f() {} */\nimport (\n\t\"example.com/func\"\n\traw `example.com/var`\n\tfunctor \"example.com/type\" // const\n)\n\nfunc f() {}\n";
+        assert_eq!(
+            written(text),
+            [
+                (5, "fmt"),
+                (8, "example.com/func"),
+                (9, "example.com/var"),
+                (10, "example.com/type"),
+            ]
+            .map(|(line, module)| (line, module.to_string()))
+        );
+    }
+
+    #[test]
+    fn a_head_ends_mid_line() {
+        let text = "package main; import \"fmt\"; func main() { fmt.Println() }\n";
+        assert_eq!(written(text), [(1, "fmt".to_string())]);
+        assert!(super::program(text));
+    }
+
+    #[test]
+    fn a_head_may_have_no_imports() {
+        assert!(written("package a\n").is_empty());
+        assert!(super::program("//go:build tool\n\n// Tool does.\npackage main\n"));
+        let text = "//go:build linux\n\n// Package main runs.\npackage main\n\ntype t struct{}\n";
+        assert!(written(text).is_empty());
+        assert!(super::program(text));
+    }
+
+    #[test]
+    fn an_unterminated_comment_or_string_reads_the_whole_text() {
+        let comment = "package a\n\nimport \"fmt\"\n/* never closed\nfunc f() {}\n";
+        assert_eq!(written(comment), [(3, "fmt".to_string())]);
+        // tree-sitter reads past the line break that leaves the string open.
+        let string = "package a\n\nimport (\n\t\"fmt\n\t\"os\"\n)\n\nfunc f() {}\n";
+        assert_eq!(written(string), [(4, "fmt\n\t\"os".to_string())]);
+    }
+
+    #[test]
+    fn a_syntax_error_in_the_imports_reads_as_a_whole_file_does() {
+        let text = "package a\n\nimport (\n\t\"fmt\"\n\tfunc \"os\"\n)\n\nimport \"io\"\n\nfunc f() {}\n";
+        assert_eq!(
+            written(text),
+            [(4, "fmt"), (5, "os"), (8, "io")].map(|(line, module)| (line, module.to_string()))
+        );
+    }
+
+    #[test]
+    fn a_syntax_error_past_the_imports_hides_none_of_them() {
+        // Go's own `syntax/testdata/sample.go`: the compiler reads the import, then fails.
+        let text = "package p\n\nimport \"math\" /* ERROR unexpected comma */ ,\n\ntype x = 0\n";
+        assert_eq!(written(text), [(3, "math".to_string())]);
     }
 
     #[test]
