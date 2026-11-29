@@ -1635,8 +1635,7 @@ struct Reexports<'a> {
 impl Reexports<'_> {
     /// The ways the name came through each of `modules`, never through a module of
     /// `on_the_way` nor one that cannot reach the file of the name; with
-    /// `by_name_alone`, only a module that writes the name refers to its file. Each
-    /// module is followed once per name: `on_the_way` keeps every module seen.
+    /// `by_name_alone`, only a module that writes the name refers to its file.
     fn ways(
         &self,
         modules: &[String],
@@ -1656,6 +1655,7 @@ impl Reexports<'_> {
                 .map(|at| &self.deps[*at])
                 .collect();
             found.extend(self.through(module, &theirs, by_name_alone, on_the_way));
+            on_the_way.remove(module);
         }
         found
     }
