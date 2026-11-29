@@ -1579,14 +1579,30 @@ fn route(deps: &mut [Dep]) {
                 .push(at);
         }
     }
+    // The files that depend on each file: a way to a name only passes modules
+    // from which a chain of internal dependencies reaches the file of the name.
+    let mut into: HashMap<String, Vec<String>> = HashMap::new();
+    for dep in deps.iter() {
+        if let Target::Internal(unit) = &dep.target {
+            into.entry(unit.key())
+                .or_default()
+                .push(relpath::slash(&dep.file));
+        }
+    }
+    let mut reaching_of: HashMap<String, HashSet<String>> = HashMap::new();
     let routes: Vec<Vec<Vec<Hop>>> = deps
         .iter()
         .map(|dep| match (&dep.written, &dep.target) {
             (Written::Name, Target::Internal(unit)) if !dep.through.files().is_empty() => {
+                let target = unit.key();
+                let reaching = reaching_of
+                    .entry(target.clone())
+                    .or_insert_with(|| reaching(&into, &target));
                 let reexports = Reexports {
                     deps,
                     by_file: &by_file,
-                    target: unit.key(),
+                    reaching,
+                    target,
                     symbols: dep
                         .mentions
                         .iter()
@@ -1610,14 +1626,17 @@ struct Reexports<'a> {
     deps: &'a [Dep],
     /// The internal dependencies of each file, by index into `deps`.
     by_file: &'a HashMap<String, Vec<usize>>,
+    /// `target` and the files from which a chain of internal dependencies reaches it.
+    reaching: &'a HashSet<String>,
     target: String,
     symbols: BTreeSet<&'a str>,
 }
 
 impl Reexports<'_> {
     /// The ways the name came through each of `modules`, never through a module of
-    /// `on_the_way`; with `by_name_alone`, only a module that writes the name refers
-    /// to its file.
+    /// `on_the_way` nor one that cannot reach the file of the name; with
+    /// `by_name_alone`, only a module that writes the name refers to its file. Each
+    /// module is followed once per name: `on_the_way` keeps every module seen.
     fn ways(
         &self,
         modules: &[String],
@@ -1626,7 +1645,7 @@ impl Reexports<'_> {
     ) -> Vec<Vec<Hop>> {
         let mut found = Vec::new();
         for module in modules {
-            if !on_the_way.insert(module.clone()) {
+            if !self.reaching.contains(module) || !on_the_way.insert(module.clone()) {
                 continue;
             }
             let theirs: Vec<&Dep> = self
@@ -1637,7 +1656,6 @@ impl Reexports<'_> {
                 .map(|at| &self.deps[*at])
                 .collect();
             found.extend(self.through(module, &theirs, by_name_alone, on_the_way));
-            on_the_way.remove(module);
         }
         found
     }
@@ -1721,6 +1739,20 @@ impl Reexports<'_> {
         }
         found
     }
+}
+
+/// `target` and every file from which a chain of the dependencies in `into` reaches it.
+fn reaching(into: &HashMap<String, Vec<String>>, target: &str) -> HashSet<String> {
+    let mut seen = HashSet::from([target.to_string()]);
+    let mut queue = vec![target.to_string()];
+    while let Some(file) = queue.pop() {
+        for from in into.get(&file).into_iter().flatten() {
+            if seen.insert(from.clone()) {
+                queue.push(from.clone());
+            }
+        }
+    }
+    seen
 }
 
 /// `way`, after `hop`.
@@ -2283,6 +2315,54 @@ mod tests {
             [
                 (1, "src/blob/index.ts".to_string()),
                 (1, "src/chunk/index.ts".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_re_export_is_found_past_modules_that_all_name_each_other_whole() {
+        // `hub` re-exports `inner::Hub`; `user` writes `m0` and `hub::Hub` on line 1, and
+        // the modules `m0..m13` each name every other one whole. Listing every path
+        // through them, none of which reaches `inner`, takes longer than anyone waits.
+        let rust = "rust-analyzer cargo ";
+        let crate_of = |name: &str| format!("{rust}{name} 0.1.0 crate/");
+        let hub = format!("{rust}inner 0.1.0 Hub#");
+        let n = 14;
+        let named: Vec<Vec<(usize, String)>> = (0..n)
+            .map(|i| {
+                (0..n)
+                    .filter(|j| *j != i)
+                    .map(|j| (j + 1, crate_of(&format!("m{j}"))))
+                    .collect()
+            })
+            .collect();
+        let mut docs = vec![
+            doc("inner/src/lib.rs", &[&crate_of("inner"), &hub], &[]),
+            doc(
+                "hub/src/lib.rs",
+                &[&crate_of("hub")],
+                &[(1, &crate_of("inner")), (1, &hub)],
+            ),
+        ];
+        for (i, refs) in named.iter().enumerate() {
+            let refs: Vec<(usize, &str)> = refs.iter().map(|(l, s)| (*l, s.as_str())).collect();
+            docs.push(doc(
+                &format!("m{i}/src/lib.rs"),
+                &[&crate_of(&format!("m{i}"))],
+                &refs,
+            ));
+        }
+        docs.push(doc(
+            "user/src/lib.rs",
+            &[],
+            &[(1, &crate_of("m0")), (1, &crate_of("hub")), (1, &hub)],
+        ));
+        assert_eq!(
+            deps_of(&docs),
+            [
+                (1, "hub/src/lib.rs".to_string()),
+                (1, "inner/src/lib.rs".to_string()),
+                (1, "m0/src/lib.rs".to_string())
             ]
         );
     }
