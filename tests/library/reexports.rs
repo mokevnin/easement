@@ -538,6 +538,59 @@ fn a_rust_pub_use_in_a_third_component_opens_no_closed_file() {
     );
 }
 
+/// Two ways that meet: `chunk` re-exports `blob`'s closed `core` and its public `api`
+/// whole, and both re-export `mid` whole, which re-exports `Block`. `gw` writes
+/// `chunk::Block`, which enters `blob` by `api` on one way, so it passes whichever
+/// of the two lines of `chunk` comes first (#263).
+#[test]
+fn a_way_through_a_public_file_counts_when_another_way_reached_the_same_module_first() {
+    let manifest = |name: &str, deps: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n{deps}"
+        )
+    };
+    for chunk in [
+        "pub use blob::core::*;\npub use blob::api::*;\n",
+        "pub use blob::api::*;\npub use blob::core::*;\n",
+    ] {
+        let (_tmp, root) = closed_core(
+            "",
+            "blob/src/api.rs",
+            "blob/src/core.rs",
+            &[
+                (
+                    "Cargo.toml",
+                    "[workspace]\nmembers = [\"gw\", \"chunk\", \"blob\"]\nresolver = \"2\"\n",
+                ),
+                ("blob/Cargo.toml", &manifest("blob", "")),
+                (
+                    "blob/src/lib.rs",
+                    "pub mod api;\npub mod core;\npub mod item;\npub mod mid;\n",
+                ),
+                ("blob/src/item.rs", "pub struct Block;\n"),
+                ("blob/src/mid.rs", "pub use crate::item::Block;\n"),
+                ("blob/src/core.rs", "pub use crate::mid::*;\n"),
+                ("blob/src/api.rs", "pub use crate::mid::*;\n"),
+                (
+                    "chunk/Cargo.toml",
+                    &manifest("chunk", "blob = { path = \"../blob\" }\n"),
+                ),
+                ("chunk/src/lib.rs", chunk),
+                (
+                    "gw/Cargo.toml",
+                    &manifest("gw", "chunk = { path = \"../chunk\" }\n"),
+                ),
+                (
+                    "gw/src/lib.rs",
+                    "use chunk::Block;\n\npub fn block(b: Block) -> Block {\n    b\n}\n",
+                ),
+            ],
+        );
+        let report = json(&check(&root));
+        assert_eq!(by_rule(&report), [], "{chunk}{report}");
+    }
+}
+
 /// The same in Python: `chunk`'s `__init__` imports `Secret` of `blob`'s `core`, and
 /// `Block` of `core` from `blob`'s public `api`.
 #[test]
