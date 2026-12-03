@@ -58,6 +58,10 @@ _Avoid_: syntactic import, raw import
 A written import that the index takes to a source target: a file of the project other than the importing one, or an external package, on the text the index records the import on (the module, or for Python's `from . import y` the name `y`). A name a file of the project defines resolves it there too, as `VERSION` does `from . import VERSION`. An import that the index ties to nothing, or only to a wildcard declaration such as `"*.css"`, is unresolved.
 _Avoid_: indexed import, import with a reference
 
+**Way**:
+The chain of re-exporting modules a name passes, from the module a file names to the file that defines the name, passing no module twice. A chain that comes back to a module it passed is no way: the name never needs the detour to resolve.
+_Avoid_: route, path (a path is a file's location)
+
 **Entry file**:
 The file by which a name a file writes enters the component that defines it: the module the file names, else the first re-exporting module or alias of that component on the way the name came, else the file that defines the name. Surfaces judge the name there, against the component of the file that writes it.
 _Avoid_: entry point (a program's start), target (the file that defines the name)
