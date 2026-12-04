@@ -13,7 +13,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use crate::check::{self, Platform};
-use crate::lang::language::{Indexer, Language};
+use crate::lang::language::{Indexer, Inputs, Language, every_own_file};
 use crate::lang::registry;
 use crate::relpath;
 use crate::scip::{self, Document, Documents};
@@ -91,14 +91,26 @@ impl LanguageIndexer {
     /// for an indexer that reads every own file, a cache a tool keeps there (a test
     /// runner's) would miss the cache on every run.
     fn may_read_unwalked(&self, file: &str) -> bool {
-        let name = relpath::file_name(file);
-        (self.indexer.inputs)(self.language, file)
-            && (self.reads(file)
-                || self.has_marker(name)
-                || self
-                    .language
-                    .manifest
-                    .is_some_and(|manifest| manifest.file_name == name))
+        self.selects(file) && (self.reads(file) || self.marks(relpath::file_name(file)))
+    }
+
+    /// Whether its inputs take `file`, before the projects of other languages are
+    /// left out of an [`Inputs::Build`].
+    fn selects(&self, file: &str) -> bool {
+        match self.indexer.inputs {
+            Inputs::Matching(inputs) => inputs(self.language, file),
+            Inputs::Build => every_own_file(self.language, file),
+        }
+    }
+
+    /// Whether a file named `name` makes its directory a project of this language:
+    /// a marker of the indexer, or a manifest of the language's kind.
+    fn marks(&self, name: &str) -> bool {
+        self.has_marker(name)
+            || self
+                .language
+                .manifest
+                .is_some_and(|manifest| manifest.file_name == name)
     }
 
     /// A marker is a file name, or `*.ext` for any file with that extension.
@@ -110,6 +122,45 @@ impl LanguageIndexer {
                 Some(suffix) => name.ends_with(suffix),
                 None => *marker == name,
             })
+    }
+
+    /// Whether the cache key of its index reads `file`, a project file, given the
+    /// directories of its own projects, `own`. An [`Inputs::Build`] reads its own sources
+    /// wherever they are, and every other file but those of another language's project:
+    /// one in a directory whose nearest project is not its own and holds none of its own.
+    fn keys(&self, file: &str, keyed: &Keyed, own: &[String]) -> bool {
+        match self.indexer.inputs {
+            Inputs::Matching(inputs) => inputs(self.language, file),
+            Inputs::Build => {
+                every_own_file(self.language, file)
+                    && (self.reads(file)
+                        || keyed.project_of(file).is_none_or(|project| {
+                            own.iter().any(|dir| relpath::is_under(dir, project))
+                        }))
+            }
+        }
+    }
+
+    /// Whether `file` is a source of another language that an indexer reads, and not
+    /// one of its own: no indexer reads the sources of another, so they never key an index.
+    fn others_source(&self, file: &str) -> bool {
+        !self.reads(file) && indexers().any(|other| other.reads(file))
+    }
+
+    /// The directories of its projects in a project of `keyed` files: those it would
+    /// index, and every directory a marker or a manifest of its own makes a project.
+    fn own_projects(&self, keyed: &Keyed) -> Vec<String> {
+        let mut dirs = self.roots(&keyed.files);
+        dirs.extend(
+            keyed
+                .projects
+                .iter()
+                .filter(|(_, languages)| languages.contains(self.name()))
+                .map(|(dir, _)| dir.clone()),
+        );
+        dirs.sort();
+        dirs.dedup();
+        dirs
     }
 
     fn roots(&self, files: &[String]) -> Vec<String> {
@@ -475,12 +526,13 @@ pub fn default_cache_dir(environment: &Environment) -> Option<PathBuf> {
 /// Everything that decides what an indexer would write: the indexer itself, its
 /// environment ([`key_env`]) and
 /// the name and content of every project file that the indexer reads
-/// (`Indexer::inputs`), in every root of the project and not only under `dir`, since
-/// a root may build with another (`go.work`, a `replace`, a project reference), plus
-/// the files that sit directly in the directories above `dir`
+/// ([`LanguageIndexer::keys`]), in every root of the project and not only under `dir`,
+/// since a root may build with another (`go.work`, a `replace`, a project reference),
+/// plus the files that sit directly in the directories above `dir`
 /// (`tsconfig.base.json`, `go.work`, a root `package.json`), which the project
 /// files extend, and the files the walk leaves out that the indexer may still
-/// read ([`LanguageIndexer::may_read_unwalked`]). Nothing about the checkout (its
+/// read ([`LanguageIndexer::may_read_unwalked`]). The sources of another language an
+/// indexer reads are in no key ([`LanguageIndexer::others_source`]). Nothing about the checkout (its
 /// path, the modification times) is in the key, so a worktree of the same code
 /// reuses the index. Dependencies outside the project are not covered;
 /// `--no-cache` is for when they change without a lock file.
@@ -511,10 +563,11 @@ fn fingerprint(
         let parent = relpath::parent(f);
         parent.len() < dir.len() && relpath::is_under(dir, parent)
     };
+    let own = language.own_projects(keyed);
     let walked = keyed
         .files
         .iter()
-        .filter(|f| (language.indexer.inputs)(language.language, f) || above(f));
+        .filter(|f| (language.keys(f, keyed, &own) || above(f)) && !language.others_source(f));
     let unwalked = keyed
         .unwalked
         .iter()
@@ -948,6 +1001,43 @@ struct Keyed {
     /// `tsconfig.json` extends. Neither git's own directory nor what a toolchain fills
     /// with code not the project's own (`node_modules`, `target`) is walked for them.
     unwalked: Vec<String>,
+    /// The directories that hold a project of a language an indexer reads (its marker
+    /// or a manifest of its kind is among `files`), each with those languages.
+    projects: BTreeMap<String, BTreeSet<&'static str>>,
+}
+
+impl Keyed {
+    fn of(files: Vec<String>, unwalked: Vec<String>) -> Self {
+        let mut projects: BTreeMap<String, BTreeSet<&'static str>> = BTreeMap::new();
+        for file in &files {
+            let name = relpath::file_name(file);
+            for language in indexers().filter(|l| l.marks(name) && !l.language.is_foreign(file)) {
+                projects
+                    .entry(relpath::parent(file).to_string())
+                    .or_default()
+                    .insert(language.name());
+            }
+        }
+        Keyed {
+            files,
+            unwalked,
+            projects,
+        }
+    }
+
+    /// The nearest directory at or above `file` that holds a project; `None` when none does.
+    fn project_of(&self, file: &str) -> Option<&str> {
+        let mut dir = relpath::parent(file);
+        loop {
+            if let Some((project, _)) = self.projects.get_key_value(dir) {
+                return Some(project);
+            }
+            if dir.is_empty() {
+                return None;
+            }
+            dir = relpath::parent(dir);
+        }
+    }
 }
 
 fn keyed(root: &Path, files: &[String], excluded: &[String]) -> Keyed {
@@ -966,7 +1056,7 @@ fn keyed(root: &Path, files: &[String], excluded: &[String]) -> Keyed {
         .filter(|file| !walked.contains(file.as_str()))
         .collect();
     unwalked.sort();
-    Keyed { files, unwalked }
+    Keyed::of(files, unwalked)
 }
 
 /// The variables easement sets for a run of the indexer, from the policy's `settings`.
@@ -1400,6 +1490,8 @@ mod tests {
         for file in [
             ".pytest_cache/v/cache/lastfailed",
             ".venv/lib/python3.12/site-packages/x.py",
+            // A project file of its kind, but of a package the environment installed.
+            ".venv/lib/python3.12/site-packages/x/pyproject.toml",
             "app.log",
         ] {
             assert!(!python.may_read_unwalked(file), "{file}");
@@ -1605,10 +1697,7 @@ mod tests {
         std::fs::write(&binary, "binary").unwrap();
         let go = indexer("go");
         let environment = Environment::of_vars(BTreeMap::new());
-        let keyed = Keyed {
-            files: files.clone(),
-            unwalked: Vec::new(),
-        };
+        let keyed = Keyed::of(files.clone(), Vec::new());
         let key = || fingerprint(&go, &binary, root, "a", &keyed, &[], &environment);
         let before = key();
         std::fs::write(root.join("b/y.go"), "2").unwrap();
@@ -1617,6 +1706,156 @@ mod tests {
         let before = key();
         std::fs::write(root.join("b/README.md"), "2").unwrap();
         assert_eq!(key(), before);
+    }
+
+    /// Whether a change to each file changes the key of the index of `dir` by `language`,
+    /// in a project of `files`.
+    fn keyed_by(language: &str, dir: &str, files: &[&str]) -> Vec<(String, bool)> {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for file in files {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "1").unwrap();
+        }
+        let binary = root.join("indexer");
+        std::fs::write(&binary, "binary").unwrap();
+        let language = indexer(language);
+        let environment = Environment::of_vars(BTreeMap::new());
+        let keyed = Keyed::of(files.iter().map(|f| f.to_string()).collect(), Vec::new());
+        let key = || fingerprint(&language, &binary, root, dir, &keyed, &[], &environment);
+        files
+            .iter()
+            .map(|file| {
+                let before = key();
+                std::fs::write(root.join(file), "2").unwrap();
+                (file.to_string(), key() != before)
+            })
+            .collect()
+    }
+
+    fn changed(keyed: &[(String, bool)]) -> Vec<&str> {
+        keyed
+            .iter()
+            .filter(|(_, changed)| *changed)
+            .map(|(file, _)| file.as_str())
+            .collect()
+    }
+
+    /// A build may read any file of its project, but not another language's sources,
+    /// nor the files of another language's project next to it: a change to the
+    /// frontend reuses the index of the backend.
+    #[test]
+    fn the_key_of_a_build_leaves_out_the_project_of_another_language() {
+        let keyed = keyed_by(
+            "python",
+            "backend",
+            &[
+                "README.md",
+                "backend/pyproject.toml",
+                "backend/app.py",
+                // A directory that is a project of both languages is the backend's own.
+                "backend/package.json",
+                "backend/static/site.css",
+                "frontend/tsconfig.json",
+                "frontend/package.json",
+                "frontend/src/a.ts",
+                "frontend/src/style.css",
+                // A source of its own counts wherever it is.
+                "frontend/tools/gen.py",
+                "docs/guide.md",
+            ],
+        );
+        assert_eq!(
+            changed(&keyed),
+            [
+                "README.md",
+                "backend/pyproject.toml",
+                "backend/app.py",
+                "backend/package.json",
+                "backend/static/site.css",
+                "frontend/tools/gen.py",
+                "docs/guide.md",
+            ]
+        );
+    }
+
+    /// A frontend nested in the backend's project is left out too, and so are the
+    /// sources of another indexed language anywhere; the sources of a language no
+    /// indexer reads (Kotlin, which a Gradle build compiles with the Java) stay in.
+    #[test]
+    fn the_key_of_a_build_leaves_out_a_nested_project_and_other_indexed_sources() {
+        let keyed = keyed_by(
+            "java",
+            "",
+            &[
+                "pom.xml",
+                "src/main/java/A.java",
+                "src/main/kotlin/B.kt",
+                "src/main/resources/app.properties",
+                "src/main/frontend/tsconfig.json",
+                "src/main/frontend/x.css",
+                "src/main/js/legacy.js",
+                "scripts/tool.py",
+            ],
+        );
+        assert_eq!(
+            changed(&keyed),
+            [
+                "pom.xml",
+                "src/main/java/A.java",
+                "src/main/kotlin/B.kt",
+                "src/main/resources/app.properties",
+            ]
+        );
+    }
+
+    /// A manifest alone makes a project (a JavaScript frontend with no `tsconfig.json`);
+    /// a backend below another language's project keeps the files of that project's
+    /// directory, as the files above it, and those no project holds.
+    #[test]
+    fn the_key_of_a_build_keeps_what_lies_above_it_and_outside_every_project() {
+        let keyed = keyed_by(
+            "ruby",
+            "api",
+            &[
+                "package.json",
+                "vite.config.mjs",
+                "api/Gemfile",
+                "api/app.rb",
+                "web/package.json",
+                "web/logo.svg",
+                "tools/notes.txt",
+            ],
+        );
+        assert_eq!(
+            changed(&keyed),
+            [
+                "package.json",
+                "api/Gemfile",
+                "api/app.rb",
+                "tools/notes.txt"
+            ]
+        );
+    }
+
+    /// A Python project with no marker is indexed at the root: the root's own files stay
+    /// in its key though a manifest makes the root another language's project, and the
+    /// files of a project nested under it are left out.
+    #[test]
+    fn the_key_of_a_build_at_a_fallback_root_keeps_the_root_and_leaves_out_nested_projects() {
+        let keyed = keyed_by(
+            "python",
+            "",
+            &[
+                "package.json",
+                "app.py",
+                "web/tsconfig.json",
+                "web/a.ts",
+                "web/a.css",
+            ],
+        );
+        assert_eq!(changed(&keyed), ["package.json", "app.py"]);
     }
 
     /// A PHP project scip-php can run in, with a stand-in for scip-php that
@@ -1663,10 +1902,7 @@ mod tests {
             environment,
             jobs: Jobs::default(),
         };
-        let keyed = Keyed {
-            files: vec!["a.php".to_string()],
-            unwalked: Vec::new(),
-        };
+        let keyed = Keyed::of(vec!["a.php".to_string()], Vec::new());
         let failed = index_dir(&php(), &root, "", &keyed, &indexing, &Default::default());
         assert!(failed.is_err());
         assert!(!root.join("index.scip").exists());

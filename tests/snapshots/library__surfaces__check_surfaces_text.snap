@@ -7,6 +7,6 @@ src/billing/api/charge.ts:1: billing depends on 1 components, more than max_fan_
 src/checkout/cart.ts:1: checkout -> billing: src/billing/admin/refund.ts is billing's admin surface, open to jobs (written as src/billing/admin/refund.ts) [privacy]
   because: maintenance only
 
-1 index(es) came from the cache, keyed on the project files, the indexer and its environment but not on dependencies outside the project; if those changed without a lock file, run with `--no-cache` to index again
+1 index(es) came from the cache, keyed on the project files the indexer reads, the indexer and its environment but not on dependencies outside the project nor on the files of another language; if those changed without a lock file, or a build makes code from another language's files, run with `--no-cache` to index again
 
 easement failed: 3 violation(s), 0 stale, 0 legalized; 4 files, 3 internal deps

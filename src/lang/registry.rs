@@ -11,8 +11,8 @@ use std::sync::LazyLock;
 
 use super::Cause;
 use super::language::{
-    Comments, Explained, Hint, Indexer, Inherited, Language, Parts, Reader, Relations, Setting,
-    Std, Symbols, Unrelated, WrittenImports, every_own_file, names_a_file, nothing_needed,
+    Comments, Explained, Hint, Indexer, Inherited, Inputs, Language, Parts, Reader, Relations,
+    Setting, Std, Symbols, Unrelated, WrittenImports, names_a_file, nothing_needed,
 };
 use crate::packages::manifest::Manifest;
 use crate::packages::{cargo, go as gomod, npm};
@@ -128,7 +128,7 @@ pub static GO: Language = Language {
         writes_in_cwd: None,
         version_flag: Some("--version"),
         needs: nothing_needed,
-        inputs: super::go::inputs,
+        inputs: Inputs::Matching(super::go::inputs),
         env: super::go::env,
         hints: &[],
     }),
@@ -201,7 +201,7 @@ pub static TYPESCRIPT: Language = Language {
         writes_in_cwd: None,
         version_flag: Some("--version"),
         needs: super::typescript::needs,
-        inputs: super::typescript::inputs,
+        inputs: Inputs::Matching(super::typescript::inputs),
         env: |_| false,
         hints: &[],
     }),
@@ -278,7 +278,7 @@ pub static PYTHON: Language = Language {
         writes_in_cwd: None,
         version_flag: Some("--version"),
         needs: nothing_needed,
-        inputs: every_own_file,
+        inputs: Inputs::Build,
         env: super::python::env,
         hints: &[],
     }),
@@ -338,7 +338,7 @@ pub static JAVA: Language = Language {
         writes_in_cwd: None,
         version_flag: Some("--version"),
         needs: nothing_needed,
-        inputs: every_own_file,
+        inputs: Inputs::Build,
         env: super::java::env,
         hints: &[Hint {
             output: "LAUNCHER_ARGS[@]: unbound variable",
@@ -432,7 +432,7 @@ pub static CSHARP: Language = Language {
         writes_in_cwd: None,
         version_flag: Some("--version"),
         needs: nothing_needed,
-        inputs: every_own_file,
+        inputs: Inputs::Build,
         env: super::csharp::env,
         hints: &[],
     }),
@@ -491,7 +491,7 @@ pub static PHP: Language = Language {
         writes_in_cwd: Some("index.scip"),
         version_flag: None,
         needs: super::php::needs,
-        inputs: every_own_file,
+        inputs: Inputs::Build,
         env: |_| false,
         hints: &[],
     }),
@@ -580,7 +580,7 @@ pub static RUBY: Language = Language {
         writes_in_cwd: None,
         version_flag: Some("--version"),
         needs: nothing_needed,
-        inputs: every_own_file,
+        inputs: Inputs::Build,
         // scip-ruby reads no variable that changes the index; Bundler's are read
         // by the gem's wrapper, which easement does not run.
         env: |_| false,
@@ -665,7 +665,7 @@ pub static RUST: Language = Language {
         writes_in_cwd: None,
         version_flag: Some("--version"),
         needs: nothing_needed,
-        inputs: every_own_file,
+        inputs: Inputs::Build,
         env: super::rust::env,
         hints: &[],
     }),
@@ -1081,6 +1081,7 @@ pub fn not_test_patterns() -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lang::language::every_own_file;
 
     /// A `part:` that matches nothing is told where parts come from: the tables of
     /// each kind of manifest, and the parts each language finds in its source.

@@ -10,7 +10,7 @@ use easement::commands::{self, CheckOptions, Outcome};
 use easement::{Cache, CacheUse, Environment, Indexing, Jobs, NotCached};
 use tempfile::TempDir;
 
-use crate::common::{fixture, project, test_cache_dir};
+use crate::common::{fixture, project, test_cache_dir, write_all};
 use crate::run::{cannot_index_here, check_in, config, indexing_in, json, parse, pinned, text};
 
 /// What a run says about the code, without how the indexes were obtained.
@@ -124,6 +124,55 @@ fn a_change_to_one_language_reuses_the_index_of_the_other() {
         (after["indexed"].clone(), after["from_cache"].clone()),
         (1.into(), 1.into())
     );
+}
+
+/// A build indexer may read any file of its project, so its index is keyed on all of
+/// them, but not on the frontend next to it: a change there reuses the backend's index.
+#[test]
+fn a_change_to_the_frontend_reuses_the_index_of_a_build_backend() {
+    if cannot_index_here(&["python", "typescript"]) {
+        return;
+    }
+    // Not `project`, which would make the root a TypeScript project too.
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().to_path_buf();
+    write_all(
+        &root,
+        &[
+            (
+                "easement.yml",
+                "version: 1\ncomponents:\n  api: { in: backend }\n  web: { in: frontend }\n",
+            ),
+            (
+                "backend/pyproject.toml",
+                "[project]\nname = \"shop\"\nversion = \"0.1\"\n",
+            ),
+            ("backend/shop/__init__.py", ""),
+            ("backend/shop/api.py", "NAME = \"shop\"\n"),
+            ("frontend/tsconfig.json", "{\"include\": [\"src\"]}\n"),
+            ("frontend/src/a.ts", "export const a = 1;\n"),
+            ("frontend/src/style.css", "body {}\n"),
+        ],
+    );
+    let cache = TempDir::new().unwrap();
+    let stats = || verdict(&root, cache.path()).1;
+    assert_eq!(stats()["indexed"], 2);
+    let edit = |path: &str| {
+        let file = root.join(path);
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(&file, format!("{text}\n/* changed */\n")).unwrap();
+    };
+    let indexed_and_cached = || {
+        let after = stats();
+        (after["indexed"].clone(), after["from_cache"].clone())
+    };
+    edit("frontend/src/style.css");
+    let after = stats();
+    assert!(after.get("indexed").is_none(), "{after}");
+    edit("frontend/src/a.ts");
+    assert_eq!(indexed_and_cached(), (1.into(), 1.into()));
+    fs::write(root.join("backend/shop/api.py"), "NAME = \"store\"\n").unwrap();
+    assert_eq!(indexed_and_cached(), (1.into(), 1.into()));
 }
 
 /// A vendored dependency is no code of the project, but scip-go type-checks

@@ -25,6 +25,6 @@ What they do to the graph:
     checkout -> billing: proposed: src/checkout/pay.ts -> src/billing/internal/ledger.ts
     checkout -> notify: proposed: src/checkout/fresh.ts -> src/notify/mail.ts
 
-Cached: 1 index(es) came from the cache, keyed on the project files, the indexer and its environment but not on dependencies outside the project; if those changed without a lock file, run with `--no-cache` to index again
+Cached: 1 index(es) came from the cache, keyed on the project files the indexer reads, the indexer and its environment but not on dependencies outside the project nor on the files of another language; if those changed without a lock file, or a build makes code from another language's files, run with `--no-cache` to index again
 
 easement: 5 proposal(s), 2 rejected, 3 failing graph consequence(s)

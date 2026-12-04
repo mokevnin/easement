@@ -6,6 +6,6 @@ Checking lines changed since main (merge-base [merge-base]), and what the change
 
 src/web/page.ts:1: web -> storage is forbidden (written as src/storage/db.ts) [dependency]
 
-1 index(es) came from the cache, keyed on the project files, the indexer and its environment but not on dependencies outside the project; if those changed without a lock file, run with `--no-cache` to index again
+1 index(es) came from the cache, keyed on the project files the indexer reads, the indexer and its environment but not on dependencies outside the project nor on the files of another language; if those changed without a lock file, or a build makes code from another language's files, run with `--no-cache` to index again
 
 easement failed: 1 violation(s), 0 stale, 0 legalized; 2 files, 1 internal deps
