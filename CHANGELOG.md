@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.3](https://github.com/mokevnin/easement/compare/v0.11.2...v0.11.3) (2026-12-04)
+
+
+### Bug Fixes
+
+* follow a re-export only through modules that reach the name ([#264](https://github.com/mokevnin/easement/issues/264)) ([5e345c1](https://github.com/mokevnin/easement/commit/5e345c16d8f85bd58a842aa02d85588fc6f9bb1a)), closes [#263](https://github.com/mokevnin/easement/issues/263)
+* leave other languages' files out of the cache key of a build indexer ([#267](https://github.com/mokevnin/easement/issues/267)) ([93413d3](https://github.com/mokevnin/easement/commit/93413d329c313ee3bed4a4dce636971c90ff9407))
+
 ## [0.11.2](https://github.com/mokevnin/easement/compare/v0.11.1...v0.11.2) (2026-11-26)
 
 
