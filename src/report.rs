@@ -568,7 +568,8 @@ fn diff_header(diff: &Diff) -> String {
 }
 
 /// What a verdict over cached indexes rests on. Neither a narrowing nor a gap:
-/// the key holds what decides an index, but not dependencies outside the project.
+/// the key holds what decides an index, but not dependencies outside the project nor
+/// the files of another language, which a build may still make code from.
 pub fn cache_note(stats: &Stats) -> Option<String> {
     cache_note_of(stats.from_cache)
 }
@@ -577,7 +578,7 @@ pub fn cache_note(stats: &Stats) -> Option<String> {
 pub fn cache_note_of(from_cache: usize) -> Option<String> {
     (from_cache > 0).then(|| {
         format!(
-            "{from_cache} index(es) came from the cache, keyed on the project files, the indexer and its environment but not on dependencies outside the project; if those changed without a lock file, run with `--no-cache` to index again"
+            "{from_cache} index(es) came from the cache, keyed on the project files the indexer reads, the indexer and its environment but not on dependencies outside the project nor on the files of another language; if those changed without a lock file, or a build makes code from another language's files, run with `--no-cache` to index again"
         )
     })
 }

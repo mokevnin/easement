@@ -110,10 +110,10 @@ pub struct Indexer {
     pub version_flag: Option<&'static str>,
     /// What has to be in place before the indexer runs: (project root, directory, shown name).
     pub needs: fn(&Path, &Path, &str) -> anyhow::Result<()>,
-    /// Which project files under the index directory the cache key reads (the `/`-separated
-    /// path): what the indexer could see. Another language's sources, docs and assets are left
-    /// out, so a change to them reuses the index. When in doubt, a file is in.
-    pub inputs: fn(&Language, &str) -> bool,
+    /// Which project files the cache key reads: what the indexer could see. Another
+    /// language's sources, docs and assets are left out, so a change to them reuses the
+    /// index. When in doubt, a file is in.
+    pub inputs: Inputs,
     /// Which inherited environment variables change what the indexer writes
     /// (`GOFLAGS`, `PYTHONPATH`); their values are in the cache key.
     pub env: fn(&str) -> bool,
@@ -164,6 +164,19 @@ pub struct Hint {
 /// Nothing has to be in place before the indexer runs.
 pub fn nothing_needed(_: &Path, _: &Path, _: &str) -> anyhow::Result<()> {
     Ok(())
+}
+
+/// Which project files the cache key of an index reads.
+#[derive(Debug, Clone, Copy)]
+pub enum Inputs {
+    /// The files the function takes (the `/`-separated path), wherever they are in the
+    /// project: for an indexer that reads its sources and project files and nothing else.
+    Matching(fn(&Language, &str) -> bool),
+    /// What a build of the project could read ([`every_own_file`]), but for the sources
+    /// of another language that an indexer reads and the files of another language's
+    /// project (a directory with its marker or manifest) that holds no project of this one:
+    /// for an indexer whose build reads files of its own choosing.
+    Build,
 }
 
 /// Every file the project owns: for an indexer whose build reads files of its own choosing

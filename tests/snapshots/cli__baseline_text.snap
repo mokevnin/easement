@@ -3,4 +3,4 @@ source: tests/cli.rs
 expression: "run(&[\"baseline\"])"
 ---
 easement: 1 violation(s) written to <root>/easement.baseline.yml
-easement: 1 index(es) came from the cache, keyed on the project files, the indexer and its environment but not on dependencies outside the project; if those changed without a lock file, run with `--no-cache` to index again
+easement: 1 index(es) came from the cache, keyed on the project files the indexer reads, the indexer and its environment but not on dependencies outside the project nor on the files of another language; if those changed without a lock file, or a build makes code from another language's files, run with `--no-cache` to index again
