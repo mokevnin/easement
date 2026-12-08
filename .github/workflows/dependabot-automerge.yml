@@ -1,0 +1,31 @@
+name: Dependabot auto-merge
+
+# Turns on auto-merge for every pull request Dependabot opens here: GitHub squashes it into main
+# once the checks the ruleset of main requires (those of ci.yml) pass, and leaves it open when one
+# fails. The merge is made with GITHUB_TOKEN, so its push to main starts no workflow: CI and
+# release-please see the commit on the next push.
+on:
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  automerge:
+    # The author of the pull request, not github.actor: anyone can retrigger a run on it.
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Enabling auto-merge needs both: the merge writes to main.
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Enable auto-merge
+        run: gh pr merge --auto --squash "$PR_URL"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
