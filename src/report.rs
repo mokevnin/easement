@@ -202,6 +202,9 @@ pub enum GapKind {
     /// told for certain which declaration it means. Every reader of the
     /// dependency sees every copy, so the graph keeps them all.
     Declarations,
+    /// Names written from another component whose ways through re-exports go past
+    /// what easement lists, so no surface was judged by one (ADR-0011).
+    UnlistedWays,
     /// Imports a file writes that the indexer did not resolve, so their
     /// dependencies are not in the graph.
     UnresolvedImports,
@@ -243,6 +246,7 @@ impl GapKind {
             | GapKind::StdUnknown
             | GapKind::Manifests
             | GapKind::Declarations
+            | GapKind::UnlistedWays
             | GapKind::Symbols
             | GapKind::Implementation
             | GapKind::Unused
@@ -409,6 +413,11 @@ fn evidence_gaps_unread(
         GapKind::Declarations,
         &stats.declarations_gaps,
         "give the name one home: keep it in one component, or rename it so that it is unique",
+    );
+    add(
+        GapKind::UnlistedWays,
+        &stats.unlisted_ways_gaps,
+        "write the name from a module nearer the one that defines it, or have fewer modules name each other whole (`use super::*`, `export *`); `accepted_gaps` never accepts it, since it is a limit of easement, not a decision about the code",
     );
     add(GapKind::UnresolvedImports, imports, CLOSE_UNRESOLVED);
     add(
@@ -2308,6 +2317,28 @@ hi</system-out>
             "{out}"
         );
         assert!(!out.contains("::warning"), "{out}");
+    }
+
+    /// A name whose ways were not listed leaves a surface unjudged, not a
+    /// dependency out of the graph: `check` says it, `impact` and `why` do not.
+    #[test]
+    fn unlisted_ways_leave_a_rule_unjudged_and_hide_no_dependency() {
+        let stats = Stats {
+            unlisted_ways_gaps: vec![
+                Unjudged::new("1 name(s) came through more ways".to_string())
+                    .at([Place::new("src/user.rs", 1)]),
+            ],
+            ..Stats::default()
+        };
+        let gaps = evidence_gaps(&stats);
+        assert_eq!(gaps.len(), 1);
+        assert_eq!(gaps[0].kind, GapKind::UnlistedWays);
+        assert!(gaps[0].close.contains("never accepts"));
+        assert_eq!(
+            serde_json::to_value(gaps[0].kind).unwrap(),
+            serde_json::json!("unlisted_ways")
+        );
+        assert!(graph_gaps(&stats, &[]).is_empty());
     }
 
     /// Files whose symbols no entry reads leave their dependencies out of the

@@ -1,0 +1,10 @@
+---
+source: tests/library/reexports.rs
+expression: text
+---
+Evidence gaps (a pass says nothing about this code):
+  1 name(s) came through more ways of re-exports than easement lists (it enters at most 10000 modules), so whether a surface of the component that defines each keeps it closed was not judged: src/user.rs:1 (`mesh::inner.Hub`)
+    to close: write the name from a module nearer the one that defines it, or have fewer modules name each other whole (`use super::*`, `export *`); `accepted_gaps` never accepts it, since it is a limit of easement, not a decision about the code
+    src/user.rs:1
+
+easement passed: 0 violation(s), 0 stale, 0 legalized; 12 files, 86 internal deps

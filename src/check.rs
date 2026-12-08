@@ -548,6 +548,10 @@ pub struct Stats {
     /// the copy in the importing file's component, otherwise the first by path.
     #[serde(skip)]
     pub declarations_gaps: Vec<Unjudged>,
+    /// Names written from another component whose ways through re-exports went
+    /// past the bound, so no surface was judged by one.
+    #[serde(skip)]
+    pub unlisted_ways_gaps: Vec<Unjudged>,
     /// Imports a file writes that the indexer did not resolve, those `accepted_gaps`
     /// accepts aside.
     #[serde(skip)]

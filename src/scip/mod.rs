@@ -16,6 +16,7 @@
 //! References to symbols that no document of the index defines point outside
 //! the project: they are external modules.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -28,7 +29,8 @@ use crate::flow::{Flow, Node, NodeReach, Use};
 use crate::lang::parts::Part;
 use crate::lang::registry;
 use crate::lang::{
-    AliasDefinition, Aliased, Dep, Elsewhere, Hop, Import, Mention, Scope, Through, Written,
+    AliasDefinition, Aliased, Dep, Elsewhere, Hop, Import, Mention, Scope, Through, WAYS_BOUND,
+    Written,
 };
 use crate::lang::{Target, Unit};
 use crate::relpath;
@@ -1590,7 +1592,8 @@ fn route(deps: &mut [Dep]) {
         }
     }
     let mut reaching_of: HashMap<String, HashSet<String>> = HashMap::new();
-    let routes: Vec<Vec<Vec<Hop>>> = deps
+    // Each name's ways, or `None` when listing them went past the bound.
+    let routes: Vec<Option<Vec<Vec<Hop>>>> = deps
         .iter()
         .map(|dep| match (&dep.written, &dep.target) {
             (Written::Name, Target::Internal(unit)) if !dep.through.files().is_empty() => {
@@ -1608,16 +1611,19 @@ fn route(deps: &mut [Dep]) {
                         .iter()
                         .filter_map(|mention| mention.symbol.as_deref())
                         .collect(),
+                    entered: Cell::new(0),
                 };
                 let by_name_alone = matches!(dep.through, Through::Glob(_));
                 let mut on_the_way = HashSet::from([relpath::slash(&dep.file)]);
-                reexports.ways(dep.through.files(), by_name_alone, &mut on_the_way)
+                let ways = reexports.ways(dep.through.files(), by_name_alone, &mut on_the_way);
+                (!reexports.past_bound()).then_some(ways)
             }
-            _ => Vec::new(),
+            _ => Some(Vec::new()),
         })
         .collect();
     for (dep, routes) in deps.iter_mut().zip(routes) {
-        dep.routes = routes;
+        dep.unlisted_ways = routes.is_none();
+        dep.routes = routes.unwrap_or_default();
     }
 }
 
@@ -1630,9 +1636,17 @@ struct Reexports<'a> {
     reaching: &'a HashSet<String>,
     target: String,
     symbols: BTreeSet<&'a str>,
+    /// How many modules the listing has entered, to stop past [`WAYS_BOUND`].
+    entered: Cell<usize>,
 }
 
 impl Reexports<'_> {
+    /// Whether the listing entered more modules than [`WAYS_BOUND`], so the ways it
+    /// found are not all of them.
+    fn past_bound(&self) -> bool {
+        self.entered.get() > WAYS_BOUND
+    }
+
     /// The ways the name came through each of `modules`, never through a module of
     /// `on_the_way` nor one that cannot reach the file of the name; with
     /// `by_name_alone`, only a module that writes the name refers to its file.
@@ -1644,9 +1658,13 @@ impl Reexports<'_> {
     ) -> Vec<Vec<Hop>> {
         let mut found = Vec::new();
         for module in modules {
+            if self.past_bound() {
+                break;
+            }
             if !self.reaching.contains(module) || !on_the_way.insert(module.clone()) {
                 continue;
             }
+            self.entered.set(self.entered.get() + 1);
             let theirs: Vec<&Dep> = self
                 .by_file
                 .get(module)
@@ -2365,6 +2383,75 @@ mod tests {
                 (1, "m0/src/lib.rs".to_string())
             ]
         );
+    }
+
+    /// The dependency of `user` on `inner` when `user` writes `l0::Hub` and the name
+    /// comes from `inner` down `layers` layers of two modules, `x<i>` and `y<i>`: `l0`
+    /// and each module of a layer name both of the next whole, and those of the last
+    /// re-export `inner::Hub`. Listing its ways enters 2^(layers + 1) - 1 modules, and
+    /// there are 2^layers of them.
+    fn through_layers(layers: usize) -> Dep {
+        let rust = "rust-analyzer cargo ";
+        let crate_of = |name: &str| format!("{rust}{name} 0.1.0 crate/");
+        let hub = format!("{rust}inner 0.1.0 Hub#");
+        let mut docs = vec![doc("inner/src/lib.rs", &[&crate_of("inner"), &hub], &[])];
+        let mut module = |name: String, refs: Vec<(usize, String)>| {
+            let refs: Vec<(usize, &str)> = refs.iter().map(|(l, s)| (*l, s.as_str())).collect();
+            docs.push(doc(
+                &format!("{name}/src/lib.rs"),
+                &[&crate_of(&name)],
+                &refs,
+            ));
+        };
+        let next = |layer: usize| match layer > layers {
+            true => vec![(1, crate_of("inner")), (1, hub.clone())],
+            false => vec![
+                (1, crate_of(&format!("x{layer}"))),
+                (2, crate_of(&format!("y{layer}"))),
+            ],
+        };
+        module("l0".to_string(), next(1));
+        for layer in 1..=layers {
+            module(format!("x{layer}"), next(layer + 1));
+            module(format!("y{layer}"), next(layer + 1));
+        }
+        docs.push(doc(
+            "user/src/lib.rs",
+            &[],
+            &[(1, &crate_of("l0")), (1, &hub)],
+        ));
+        facts(&docs, &[], false)
+            .deps
+            .into_iter()
+            .find(|dep| {
+                dep.file == Path::new("user/src/lib.rs") && dep.specifier == "inner/src/lib.rs"
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn ways_are_listed_exactly_within_the_bound_and_not_at_all_past_it() {
+        // 8191 modules entered: every way, each from `l0` through one module of
+        // every layer.
+        let within = through_layers(12);
+        assert!(!within.unlisted_ways);
+        assert_eq!(within.routes.len(), 1 << 12);
+        assert!(
+            within.routes.iter().all(|way| way.len() == 13),
+            "{:?}",
+            within.routes[0]
+        );
+        assert_eq!(
+            within.routes[0][0],
+            Hop {
+                file: "l0/src/lib.rs".to_string(),
+                line: 1
+            }
+        );
+        // 16383: past the bound, no way at all.
+        let past = through_layers(13);
+        assert!(past.unlisted_ways);
+        assert!(past.routes.is_empty());
     }
 
     #[test]

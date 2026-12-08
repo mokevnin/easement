@@ -214,6 +214,10 @@ pub struct Dep {
     /// before the file that defines it. Empty when the file writes the name from that
     /// file, or when the index shows no module on the way re-exporting it.
     pub routes: Vec<Vec<Hop>>,
+    /// For a name: listing the ways it came through re-exports went past
+    /// [`WAYS_BOUND`], so `routes` holds none of them and no surface is judged by
+    /// one. A check reports it as an `unlisted_ways` evidence gap.
+    pub unlisted_ways: bool,
     /// For a module of several files (a Go package): the names the file writes that
     /// its other files define. The module stands for them, so no dependency of their
     /// own does and no `mentions` hold them. Empty for a module of one file.
@@ -234,6 +238,13 @@ pub struct Hop {
     pub file: String,
     pub line: usize,
 }
+
+/// The most modules listing the ways of one written name enters: modules that name
+/// each other whole make the ways grow as the factorial of their number. Past it the
+/// name keeps no way (ADR-0011). It counts steps, not time, so a verdict is the same
+/// on every machine, and it is no config key: raising it until a check hangs is all
+/// one would allow.
+pub const WAYS_BOUND: usize = 10_000;
 
 /// A use of an alias that stands for the target of a dependency: the line of the
 /// file that writes it, and the definition of each alias from the one written to
@@ -344,6 +355,7 @@ impl Dep {
             through: Through::Nothing,
             aliased: Vec::new(),
             routes: Vec::new(),
+            unlisted_ways: false,
             elsewhere: Vec::new(),
         }
     }

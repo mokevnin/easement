@@ -15,7 +15,7 @@ use crate::diff::diff_main;
 use crate::languages::THREE;
 use crate::run::{
     by_rule, cache, cache_in, cannot_index_here, check, check_with, composer_install, config,
-    found, json, pinned, text,
+    found, gap_messages, json, pinned, text,
 };
 
 /// A project of the components `blob`, `chunk` and `gw` in the directories under
@@ -765,4 +765,89 @@ fn a_way_through_a_barrel_of_barrels_is_followed_to_the_closed_file() {
     ] {
         assert!(evidence.as_array().unwrap().contains(&line), "{report}");
     }
+}
+
+/// One crate whose modules `m0..m8` each re-export every other one whole
+/// (`pub use super::m1::*;`), and `m8` also `inner::Hub`; `src/user.rs` writes
+/// `crate::m0::Hub`. Listing the ways `Hub` came to `user` enters more modules than
+/// easement lists. `user` is in the component `app`, or with `inner` in `core`.
+fn mesh(user_in: &str) -> (TempDir, PathBuf) {
+    let n = 9;
+    let mut lib = "pub mod inner;\npub mod user;\n".to_string();
+    let mut modules = Vec::new();
+    for i in 0..n {
+        lib.push_str(&format!("pub mod m{i};\n"));
+        let mut source: String = (0..n)
+            .filter(|j| *j != i)
+            .map(|j| format!("pub use super::m{j}::*;\n"))
+            .collect();
+        if i == n - 1 {
+            source.push_str("pub use super::inner::Hub;\n");
+        }
+        modules.push((format!("src/m{i}.rs"), source));
+    }
+    let policy = match user_in {
+        "app" => {
+            "version: 1\ncomponents:\n  app: { in: src/user.rs }\n  core: { in: src/inner.rs }\n  mesh: { in: [src/lib.rs, 'src/m*.rs'] }\nrules:\n  app: { may_depend_on: [mesh, core] }\n  mesh: { may_depend_on: [app, core] }\n"
+        }
+        _ => {
+            "version: 1\ncomponents:\n  core: { in: [src/inner.rs, src/user.rs] }\n  mesh: { in: [src/lib.rs, 'src/m*.rs'] }\nrules:\n  core: { may_depend_on: [mesh] }\n  mesh: { may_depend_on: [core] }\n"
+        }
+    };
+    let mut files = vec![
+        ("easement.yml", policy),
+        (
+            "Cargo.toml",
+            "[package]\nname = \"mesh\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        ("src/lib.rs", lib.as_str()),
+        ("src/inner.rs", "pub struct Hub;\n"),
+        ("src/user.rs", "pub fn take(_: crate::m0::Hub) {}\n"),
+    ];
+    files.extend(
+        modules
+            .iter()
+            .map(|(path, source)| (path.as_str(), source.as_str())),
+    );
+    project(&files)
+}
+
+/// Modules that re-export each other densely have too many ways to list (#265):
+/// `check` still finishes, and the name written from another component is an
+/// `unlisted_ways` gap at the import, which no surface judged.
+#[test]
+fn ways_past_the_bound_across_components_are_an_unlisted_ways_gap() {
+    let (_tmp, root) = mesh("app");
+    let checked = check(&root);
+    let report = json(&checked);
+    assert_eq!(checked.outcome(), Outcome::Passed, "{report}");
+    let gaps: Vec<_> = report["evidence_gaps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|gap| gap["kind"] == "unlisted_ways")
+        .collect();
+    assert_eq!(gaps.len(), 1, "{report}");
+    assert_eq!(
+        gaps[0]["places"],
+        serde_json::json!([{ "file": "src/user.rs", "line": 1 }]),
+        "{report}"
+    );
+    let text = text(&checked);
+    pinned(|| {
+        insta::assert_json_snapshot!("unlisted_ways_gap", gaps[0]);
+        insta::assert_snapshot!("unlisted_ways_gap_text", text);
+    });
+}
+
+/// Both ends of the name in one component: no surface would judge it, so its
+/// unlisted ways leave nothing unjudged.
+#[test]
+fn ways_past_the_bound_within_one_component_are_no_gap() {
+    let (_tmp, root) = mesh("core");
+    let report = json(&check(&root));
+    assert!(
+        gap_messages(&report, "unlisted_ways").is_empty(),
+        "{report}"
+    );
 }

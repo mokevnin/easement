@@ -1404,6 +1404,9 @@ tests: auto
             fault.contains("unknown variant `unknown_scheme`"),
             "{fault}"
         );
+        // Ways past the bound are a limit of easement (ADR-0011).
+        let limit = error("{ kind: unlisted_ways, files: src/**, because: x }");
+        assert!(limit.contains("unknown variant `unlisted_ways`"), "{limit}");
         assert!(
             error("{ kind: uncoverd, files: tools/**, because: x }").contains("unknown variant")
         );

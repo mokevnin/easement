@@ -242,6 +242,7 @@ impl Project {
             stats.packages_gaps = scan.packages_problems.clone();
         }
         stats.declarations_gaps = scan.declarations_problems.clone();
+        stats.unlisted_ways_gaps = unlisted_ways(&map, &scan.deps);
         stats.schemes_gaps = scan.unknown_schemes.clone();
         let paths: Vec<&str> = scan.paths.iter().map(String::as_str).collect();
         stats.symbols_gaps = symbols::symbols_unverified(
@@ -471,6 +472,55 @@ fn close_of(
             .and_then(|explained| explained.close)
             .unwrap_or(report::CLOSE_UNRESOLVED),
     }
+}
+
+/// The gap of the names a file writes from a file of another component whose ways
+/// through re-exports went past [`lang::WAYS_BOUND`]: no surface of that component
+/// was judged by a way, though one may keep the name closed (ADR-0011).
+fn unlisted_ways(map: &ComponentMap, deps: &[lang::Dep]) -> Vec<check::Unjudged> {
+    let mut places: Vec<(check::Place, String)> = deps
+        .iter()
+        .filter(|dep| dep.unlisted_ways && crosses(map, dep))
+        .map(|dep| {
+            let name = dep
+                .mentions
+                .iter()
+                .filter(|mention| mention.line == dep.line)
+                .find_map(|mention| mention.called.as_ref().map(ToString::to_string))
+                .unwrap_or_else(|| dep.specifier.clone());
+            (check::Place::new(relpath::slash(&dep.file), dep.line), name)
+        })
+        .collect();
+    if places.is_empty() {
+        return Vec::new();
+    }
+    places.sort();
+    places.dedup();
+    let named = check::name_first(
+        &places,
+        IMPORTS_SHOWN,
+        ", ",
+        |(place, name)| format!("{place} (`{name}`)"),
+        |more| format!(" and {more} more"),
+    );
+    vec![
+        check::Unjudged::new(format!(
+            "{} name(s) came through more ways of re-exports than easement lists (it enters at most {} modules), so whether a surface of the component that defines each keeps it closed was not judged: {named}",
+            places.len(),
+            lang::WAYS_BOUND
+        ))
+        .in_files(places.iter().map(|(place, _)| place.file.clone()))
+        .at(places.into_iter().map(|(place, _)| place)),
+    ]
+}
+
+/// Whether `dep` leaves one component for another.
+fn crosses(map: &ComponentMap, dep: &lang::Dep) -> bool {
+    let to = match crate::decision::target_meant(map, dep) {
+        lang::Target::Internal(unit) => map.component_of_unit(&unit),
+        lang::Target::External(_) => None,
+    };
+    matches!((map.component_of_unit(&dep.from), to), (Some(from), Some(to)) if from != to)
 }
 
 /// How many imports the line about those the indexer did not resolve names.
