@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.4](https://github.com/mokevnin/easement/compare/v0.11.3...v0.11.4) (2026-12-08)
+
+
+### Bug Fixes
+
+* **deps:** update serde_json to 1.0.157 for RUSTSEC-2026-0649, 0650 and 0659 ([#272](https://github.com/mokevnin/easement/issues/272)) ([d5f496d](https://github.com/mokevnin/easement/commit/d5f496db4c00b8d31023f8927bf29c53bc2b93a8))
+* stop listing the ways of a name past a bound and report an unlisted_ways gap ([09f334e](https://github.com/mokevnin/easement/commit/09f334e02b513378cfa88f603fcdc0b359ca9544)), closes [#265](https://github.com/mokevnin/easement/issues/265)
+
 ## [0.11.3](https://github.com/mokevnin/easement/compare/v0.11.2...v0.11.3) (2026-12-04)
 
 
