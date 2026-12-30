@@ -156,3 +156,13 @@ _Avoid_: ignore, legalization
 **Excused violation**:
 A violation an inline suppression takes out of the verdict; it is reported under the suppression, never fails and is not debt in the baseline.
 _Avoid_: legalized violation, ignored violation, fixed violation
+
+## Cost of a run
+
+**Index miss**:
+An index the cache does not hold for the project as it is now, so its indexer runs; a miss always has a reason, such as the files the indexer reads or the indexer itself having changed.
+_Avoid_: cache invalidation, stale cache
+
+**Run record**:
+What a run writes down about how it obtained its indexes and what that cost; neither an evidence gap nor a narrowing of the verdict.
+_Avoid_: telemetry, log
